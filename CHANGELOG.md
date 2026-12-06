@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Add an example and a test for every combination of MCP Auth and Upstream Auth
 
+### Fixed
+- Upgrade dependencies to latest (except TS, waiting for TS7 API to stabilise)
+
 ## 0.11.0 - 2026-11-10
 
 ### Changed
