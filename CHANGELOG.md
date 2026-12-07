@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - List enum values in the order the OpenAPI document declares them
+- Build dist/ before running the integration tests, so they never test a stale build
 
 ## 0.12.0 - 2026-12-06
 ### Added

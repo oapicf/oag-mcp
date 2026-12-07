@@ -49,4 +49,5 @@ ESLint's TypeScript support and TypeDoc still need it
   with `compiler().batch(...)` and the requests' `.gen` forms, as
   `lib/prepare/analyze.ts` does.
 - Pass compiler options as enum values (`ScriptTarget.ES2022`), not strings:
-  the 7.1 compiler crashes on an option of the wrong type.
+  the 7.1 compiler fails the request with an internal panic on an option of
+  the wrong type.

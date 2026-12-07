@@ -104,7 +104,9 @@ make test-integration       # test-integration/**/*.ts, report in stage/gh-pages
 
 The integration tests in `test-integration/` start the real `oag-mcp`
 command, from the source tree and, in the packaging test, from a globally
-installed package, and talk to it as an MCP client would. Around it, the
+installed package, and talk to it as an MCP client would. The command runs
+from `dist/`, so `test-integration/build.ts` rebuilds `dist/` before the
+first test, and the tests never run code from an earlier build. Around it, the
 helpers in `test-integration/helpers/` provide:
 
 - **a mock API** (`mock-api.ts`), the Pet Clinic API on a local port. It

@@ -56,7 +56,34 @@ process (`lib/util/compiler.ts`):
 - Two TypeScript versions are installed until ESLint's TypeScript support
   and TypeDoc support TypeScript 7; then `typescript7` can become
   `typescript`.
-- The 7.1 API is new. In the release candidate, a compiler option of the
-  wrong type crashes the compiler process instead of returning an error, and
-  a binary that fails to start emits an unhandled error, which OAG-MCP avoids
-  by checking the binary first.
+- The 7.1 API is new, and the release candidate has two known bugs, both
+  still present in the 7.2 nightly of 2026-12-07. A compiler option of the
+  wrong type, such as `target: "es2022"` where the API's types want the
+  `ScriptTarget` number, fails the request with an internal panic instead of
+  a clear error; the compiler process survives, and OAG-MCP passes enum
+  values. A binary that fails to start emits an unhandled `error` event,
+  which ends the Node.js process; OAG-MCP avoids that by checking the binary
+  before starting it.
+
+## Moving to 7.1 stable
+
+1. Set the `typescript7` alias in `package.json` to the stable version
+   (`npm:typescript@7.1.<n>`), run `npm install`, and check that
+   `package-lock.json` still lists every
+   `@typescript/typescript-<platform>-<arch>` package, not only the one for
+   the machine that ran the install.
+2. Run `make ci`. The analysis tests check the methods, signatures and enum
+   order rendered from fixture SDKs, and the integration tests prepare and
+   serve real SDKs. For a wider check, prepare a large SDK, such as GitHub's,
+   with the release candidate and with the stable release, and compare what
+   `search` returns for its methods.
+3. Check whether the two bugs above are fixed. Keep the binary check in
+   `lib/util/compiler.ts` either way: it is what turns a missing binary into
+   `TYPESCRIPT_UNAVAILABLE` with a hint.
+4. Change this record's status to accepted, and note the upgrade in the
+   changelog.
+
+When ESLint's TypeScript support and TypeDoc support TypeScript 7, remove
+TypeScript 6: rename the `typescript7` alias to `typescript`, update the
+imports from `typescript7/*`, drop `typescript` from `.ncurc.json`'s reject
+list, and build `test/prepare/compat.ts`'s fixture with TypeScript 7.
