@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
+### Changed
+- Use the TypeScript 7 native compiler for SDK preparation and agent type checks
+
+### Fixed
+- List enum values in the order the OpenAPI document declares them
 
 ## 0.12.0 - 2026-12-06
 ### Added

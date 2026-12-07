@@ -18,10 +18,76 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import ts from "typescript";
+import {
+  ModifierFlags,
+  ScriptKind,
+  SyntaxKind,
+  getJSDocTags,
+} from "typescript7/ast";
+import type {
+  ClassDeclaration,
+  ClassElement,
+  Declaration,
+  EnumDeclaration,
+  Expression,
+  Identifier,
+  InterfaceDeclaration,
+  MethodDeclaration,
+  Node,
+  ParameterDeclaration,
+  PropertyAssignment,
+  SourceFile,
+  StringLiteral,
+  TemplateExpression,
+  TypeAliasDeclaration,
+  TypeElement,
+  TypeNode,
+  TypeReferenceNode,
+} from "typescript7/ast";
+import {
+  isArrowFunction,
+  isBinaryExpression,
+  isCallExpression,
+  isClassDeclaration,
+  isEnumDeclaration,
+  isExpressionWithTypeArguments,
+  isFunctionExpression,
+  isHeritageClause,
+  isIdentifier,
+  isInterfaceDeclaration,
+  isMethodDeclaration,
+  isNoSubstitutionTemplateLiteral,
+  isParenthesizedExpression,
+  isPropertyAccessExpression,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
+  isStringLiteral,
+  isTemplateExpression,
+  isTypeAliasDeclaration,
+  isTypeReferenceNode,
+  isVariableDeclaration,
+  isVariableStatement,
+} from "typescript7/ast/is";
+import {
+  getCombinedModifierFlags,
+  getNameOfDeclaration,
+} from "typescript7/ast/utils";
+import {
+  SymbolFlags,
+  TypeFlags,
+  type APIRequestGenerator,
+  type Checker,
+  type LiteralType,
+  type Program,
+  type Symbol,
+  type Type,
+  type TypeReference,
+  type UnionType,
+} from "typescript7/sync";
 
 import { OagMcpError } from "../errors.js";
 import type { TypeDeclaration } from "../types.js";
+import { compiler } from "../util/compiler.js";
 import { sdkCompilerOptions } from "./bundle.js";
 
 /** HTTP binding found in an implementation method. */
@@ -72,28 +138,28 @@ type Bindings = Map<string, Map<string, ImplBinding>>;
 /** What a method body scan has found so far. */
 interface BindingScan {
   httpMethod?: string;
-  pathInit?: ts.Expression;
-  variables: Map<string, ts.Expression>;
+  pathInit?: Expression;
+  variables: Map<string, Expression>;
 }
 
 /** A property assignment with a plain or quoted name. */
-type NamedAssignment = ts.PropertyAssignment & {
-  name: ts.Identifier | ts.StringLiteral;
+type NamedAssignment = PropertyAssignment & {
+  name: Identifier | StringLiteral;
 };
 
 /** A class method with a plain name. */
-type NamedMethod = ts.MethodDeclaration & { name: ts.Identifier };
+type NamedMethod = MethodDeclaration & { name: Identifier };
 
 /** The SDK declaration kinds that are rendered for agents. */
 type SdkDeclaration =
-  ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.EnumDeclaration;
+  InterfaceDeclaration | TypeAliasDeclaration | EnumDeclaration;
 
 /** A method parameter as written in the declarations. */
 interface Param {
   name: string;
   type: string;
   optional: boolean;
-  node: ts.ParameterDeclaration;
+  node: ParameterDeclaration;
 }
 
 /** How a method takes its arguments, and an example call's arguments. */
@@ -120,26 +186,24 @@ const BINDING_SOURCES: ReadonlyArray<ImplBinding["source"]> = [
 ];
 
 const HIDDEN_MODIFIERS =
-  ts.ModifierFlags.Private |
-  ts.ModifierFlags.Protected |
-  ts.ModifierFlags.Static;
+  ModifierFlags.Private | ModifierFlags.Protected | ModifierFlags.Static;
 
 /** Example renderers for scalar types, by type flag. */
 const SCALAR_EXAMPLES: ReadonlyArray<{
-  flags: ts.TypeFlags;
+  flags: TypeFlags;
   render: (hint: unknown) => string;
 }> = [
   {
-    flags: ts.TypeFlags.StringLike,
+    flags: TypeFlags.StringLike,
     render: (hint) =>
       JSON.stringify(typeof hint === "string" ? hint : "example"),
   },
   {
-    flags: ts.TypeFlags.NumberLike,
+    flags: TypeFlags.NumberLike,
     render: (hint) => (typeof hint === "number" ? String(hint) : "1"),
   },
   {
-    flags: ts.TypeFlags.BooleanLike,
+    flags: TypeFlags.BooleanLike,
     render: (hint) => (typeof hint === "boolean" ? String(hint) : "true"),
   },
 ];
@@ -149,24 +213,21 @@ const SCALAR_EXAMPLES: ReadonlyArray<{
  *
  * @private
  */
-function _literalText(node: ts.Expression | undefined): string | undefined {
+function _literalText(node: Expression | undefined): string | undefined {
   if (!node) {
     return undefined;
   }
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+  if (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node)) {
     return node.text;
   }
-  if (ts.isTemplateExpression(node)) {
+  if (isTemplateExpression(node)) {
     return _templateText(node);
   }
-  if (
-    ts.isCallExpression(node) &&
-    ts.isPropertyAccessExpression(node.expression)
-  ) {
+  if (isCallExpression(node) && isPropertyAccessExpression(node.expression)) {
     // `/pets/{petId}`.replace(...) in older generator output
     return _literalText(node.expression.expression);
   }
-  if (ts.isParenthesizedExpression(node)) {
+  if (isParenthesizedExpression(node)) {
     return _literalText(node.expression);
   }
   return undefined;
@@ -177,7 +238,7 @@ function _literalText(node: ts.Expression | undefined): string | undefined {
  *
  * @private
  */
-function _templateText(node: ts.TemplateExpression): string | undefined {
+function _templateText(node: TemplateExpression): string | undefined {
   let out = node.head.text;
   for (const span of node.templateSpans) {
     const inner = _literalText(span.expression);
@@ -194,10 +255,9 @@ function _templateText(node: ts.TemplateExpression): string | undefined {
  *
  * @private
  */
-function _isNamedAssignment(n: ts.Node): n is NamedAssignment {
+function _isNamedAssignment(n: Node): n is NamedAssignment {
   return (
-    ts.isPropertyAssignment(n) &&
-    (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name))
+    isPropertyAssignment(n) && (isIdentifier(n.name) || isStringLiteral(n.name))
   );
 }
 
@@ -206,10 +266,10 @@ function _isNamedAssignment(n: ts.Node): n is NamedAssignment {
  *
  * @private
  */
-function _noteVariable(n: ts.Node, scan: BindingScan): void {
+function _noteVariable(n: Node, scan: BindingScan): void {
   if (
-    ts.isVariableDeclaration(n) &&
-    ts.isIdentifier(n.name) &&
+    isVariableDeclaration(n) &&
+    isIdentifier(n.name) &&
     n.initializer &&
     !scan.variables.has(n.name.text)
   ) {
@@ -222,7 +282,7 @@ function _noteVariable(n: ts.Node, scan: BindingScan): void {
  *
  * @private
  */
-function _noteProperty(n: ts.Node, scan: BindingScan): void {
+function _noteProperty(n: Node, scan: BindingScan): void {
   if (!_isNamedAssignment(n)) {
     return;
   }
@@ -242,9 +302,10 @@ function _noteProperty(n: ts.Node, scan: BindingScan): void {
  *
  * @private
  */
-function _noteShorthand(n: ts.Node, scan: BindingScan): void {
+function _noteShorthand(n: Node, scan: BindingScan): void {
   if (
-    ts.isShorthandPropertyAssignment(n) &&
+    isShorthandPropertyAssignment(n) &&
+    isIdentifier(n.name) &&
     n.name.text === "path" &&
     scan.pathInit === undefined
   ) {
@@ -262,7 +323,7 @@ function _pathText(scan: BindingScan): string | undefined {
   if (!init) {
     return undefined;
   }
-  return ts.isIdentifier(init)
+  return isIdentifier(init)
     ? _literalText(scan.variables.get(init.text))
     : _literalText(init);
 }
@@ -272,16 +333,16 @@ function _pathText(scan: BindingScan): string | undefined {
  *
  * @private
  */
-function _extractBinding(body: ts.Node): {
+function _extractBinding(body: Node): {
   httpMethod?: string;
   path?: string;
 } {
   const scan: BindingScan = { variables: new Map() };
-  const visit = (n: ts.Node) => {
+  const visit = (n: Node) => {
     _noteVariable(n, scan);
     _noteProperty(n, scan);
     _noteShorthand(n, scan);
-    ts.forEachChild(n, visit);
+    n.forEachChild(visit);
   };
   visit(body);
   return { httpMethod: scan.httpMethod, path: _pathText(scan) };
@@ -309,7 +370,7 @@ function _recordBinding(
   out: Bindings,
   cls: string,
   name: string,
-  body: ts.Node | undefined,
+  body: Node | undefined,
 ): void {
   const target = _bindingTarget(name);
   if (!body || !target) {
@@ -333,9 +394,13 @@ function _recordBinding(
  *
  * @private
  */
-function _extendsBaseApi(n: ts.ClassDeclaration, sf: ts.SourceFile): boolean {
+function _extendsBaseApi(n: ClassDeclaration, sf: SourceFile): boolean {
   return (n.heritageClauses ?? []).some((h) =>
-    h.types.some((t) => /BaseAPI$/.test(t.expression.getText(sf))),
+    h.types.some((t) =>
+      /BaseAPI$/.test(
+        (isExpressionWithTypeArguments(t) ? t.expression : t).getText(sf),
+      ),
+    ),
   );
 }
 
@@ -344,14 +409,14 @@ function _extendsBaseApi(n: ts.ClassDeclaration, sf: ts.SourceFile): boolean {
  *
  * @private
  */
-function _scanClass(n: ts.Node, sf: ts.SourceFile, out: Bindings): void {
-  if (!ts.isClassDeclaration(n) || !n.name || !_extendsBaseApi(n, sf)) {
+function _scanClass(n: Node, sf: SourceFile, out: Bindings): void {
+  if (!isClassDeclaration(n) || !n.name || !_extendsBaseApi(n, sf)) {
     return;
   }
   const cls = n.name.text;
   out.set(cls, out.get(cls) ?? new Map());
   for (const m of n.members) {
-    if (ts.isMethodDeclaration(m) && ts.isIdentifier(m.name)) {
+    if (isMethodDeclaration(m) && isIdentifier(m.name)) {
       _recordBinding(out, cls, m.name.text, m.body);
     }
   }
@@ -363,13 +428,13 @@ function _scanClass(n: ts.Node, sf: ts.SourceFile, out: Bindings): void {
  * @private
  */
 function _prototypeMember(
-  left: ts.Expression,
+  left: Expression,
 ): { cls: string; name: string } | undefined {
   if (
-    ts.isPropertyAccessExpression(left) &&
-    ts.isPropertyAccessExpression(left.expression) &&
+    isPropertyAccessExpression(left) &&
+    isPropertyAccessExpression(left.expression) &&
     left.expression.name.text === "prototype" &&
-    ts.isIdentifier(left.expression.expression)
+    isIdentifier(left.expression.expression)
   ) {
     return { cls: left.expression.expression.text, name: left.name.text };
   }
@@ -382,11 +447,11 @@ function _prototypeMember(
  *
  * @private
  */
-function _scanPrototypeAssignment(n: ts.Node, out: Bindings): void {
+function _scanPrototypeAssignment(n: Node, out: Bindings): void {
   if (
-    !ts.isBinaryExpression(n) ||
-    n.operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
-    !(ts.isFunctionExpression(n.right) || ts.isArrowFunction(n.right))
+    !isBinaryExpression(n) ||
+    n.operatorToken.kind !== SyntaxKind.EqualsToken ||
+    !(isFunctionExpression(n.right) || isArrowFunction(n.right))
   ) {
     return;
   }
@@ -406,19 +471,21 @@ export function scanImplementation(files: string[]): Bindings {
   const out: Bindings = new Map();
   for (const file of files) {
     const text = fs.readFileSync(file, "utf8");
-    const sf = ts.createSourceFile(
-      file,
-      text,
-      ts.ScriptTarget.ES2022,
-      true,
-      file.endsWith(".js") ? ts.ScriptKind.JS : ts.ScriptKind.TS,
-    );
-    const visit = (n: ts.Node) => {
-      _scanClass(n, sf, out);
-      _scanPrototypeAssignment(n, out);
-      ts.forEachChild(n, visit);
-    };
-    visit(sf);
+    const retained = compiler().createSourceFile(file, text, {
+      scriptKind: file.endsWith(".js") ? ScriptKind.JS : ScriptKind.TS,
+    });
+    try {
+      const sf = retained.sourceFile;
+      const visit = (n: Node): undefined => {
+        _scanClass(n, sf, out);
+        _scanPrototypeAssignment(n, out);
+        n.forEachChild(visit);
+        return undefined;
+      };
+      visit(sf);
+    } finally {
+      retained.dispose();
+    }
   }
   return out;
 }
@@ -437,11 +504,11 @@ function _compact(text: string): string {
  *
  * @private
  */
-function _isRenderable(d: ts.Declaration): d is SdkDeclaration {
+function _isRenderable(d: Declaration): d is SdkDeclaration {
   return (
-    ts.isInterfaceDeclaration(d) ||
-    ts.isTypeAliasDeclaration(d) ||
-    ts.isEnumDeclaration(d)
+    isInterfaceDeclaration(d) ||
+    isTypeAliasDeclaration(d) ||
+    isEnumDeclaration(d)
   );
 }
 
@@ -450,13 +517,13 @@ function _isRenderable(d: ts.Declaration): d is SdkDeclaration {
  *
  * @private
  */
-function _isApiMethod(m: ts.ClassElement): m is NamedMethod {
-  if (!ts.isMethodDeclaration(m) || !ts.isIdentifier(m.name)) {
+function _isApiMethod(m: ClassElement): m is NamedMethod {
+  if (!isMethodDeclaration(m) || !isIdentifier(m.name)) {
     return false;
   }
   const name = m.name.text;
   return (
-    !(ts.getCombinedModifierFlags(m) & HIDDEN_MODIFIERS) &&
+    !(getCombinedModifierFlags(m) & HIDDEN_MODIFIERS) &&
     !BINDING_SOURCES.some((s) => name.endsWith(s))
   );
 }
@@ -466,7 +533,7 @@ function _isApiMethod(m: ts.ClassElement): m is NamedMethod {
  *
  * @private
  */
-function _param(p: ts.ParameterDeclaration, sf: ts.SourceFile): Param {
+function _param(p: ParameterDeclaration, sf: SourceFile): Param {
   return {
     name: p.name.getText(sf),
     type: p.type ? _compact(p.type.getText(sf)) : "any",
@@ -491,10 +558,10 @@ function _hintsByName(hint: unknown): Map<string, unknown> {
  *
  * @private
  */
-function _requiredProperties(type: ts.Type): string[] {
+function _requiredProperties(type: Type): string[] {
   return type
     .getProperties()
-    .filter((s) => !(s.flags & ts.SymbolFlags.Optional))
+    .filter((s) => !(s.flags & SymbolFlags.Optional))
     .map((s) => s.name);
 }
 
@@ -503,9 +570,9 @@ function _requiredProperties(type: ts.Type): string[] {
  *
  * @private
  */
-function _typeRoots(apiParams: Param[], m: ts.MethodDeclaration): ts.Node[] {
+function _typeRoots(apiParams: Param[], m: MethodDeclaration): Node[] {
   return [...apiParams.map((p) => p.node.type), m.type].filter(
-    (t): t is ts.TypeNode => t !== undefined,
+    (t): t is TypeNode => t !== undefined,
   );
 }
 
@@ -521,24 +588,120 @@ function _exampleBody(call: string, returnType: string): string {
 }
 
 /**
+ * Where a literal's value first appears in source text, written with either
+ * quote style for a string.
+ *
+ * @private
+ */
+function _sourcePosition(t: LiteralType, text: string): number {
+  const forms =
+    typeof t.value === "string"
+      ? [JSON.stringify(t.value), `'${t.value.replace(/'/g, "\\'")}'`]
+      : [String(t.value)];
+  const found = forms.map((f) => text.indexOf(f)).filter((i) => i >= 0);
+  return found.length > 0 ? Math.min(...found) : Number.MAX_SAFE_INTEGER;
+}
+
+/**
+ * Order a union's literal members as the SDK declares them.
+ *
+ * TypeScript 7 orders a union's members by its own rules, not as written
+ * (`"bird" | "cat" | "dog"` for an enum declared cat, dog, bird), and
+ * TypeScript 6's order followed internal type ids, which on a large SDK
+ * matched the OpenAPI document less often still. Agents should see the
+ * order the document gives, which can carry meaning (low, medium, high), so
+ * members are sorted by where their values first appear in the text that
+ * declares them (see {@link _aliasText}). Members not found keep their place
+ * after the others (the sort is stable).
+ *
+ * @private
+ */
+function _inSourceOrder(types: LiteralType[], text: string): LiteralType[] {
+  return types
+    .map((t) => ({ t, at: _sourcePosition(t, text) }))
+    .sort((a, b) => a.at - b.at)
+    .map(({ t }) => t);
+}
+
+/**
+ * The text declaring a type alias's values: the `const` object of the same
+ * name, which typescript-fetch declares for each enum in the same file
+ * (`export declare const Species: { readonly Dog: "dog"; ... }`), or the
+ * alias's own type for a union written out. Not the whole file, where a
+ * value can appear earlier in another enum or a comment.
+ *
+ * @private
+ */
+function _aliasText(alias: Node): string {
+  if (!isTypeAliasDeclaration(alias)) {
+    return "";
+  }
+  const sf = alias.getSourceFile();
+  for (const st of sf.statements) {
+    const decl = isVariableStatement(st)
+      ? st.declarationList.declarations.find(
+          (d) => isIdentifier(d.name) && d.name.text === alias.name.text,
+        )
+      : undefined;
+    if (decl) {
+      return decl.getText(sf);
+    }
+  }
+  return alias.type.getText(sf);
+}
+
+/**
+ * Whether a type is a string, number or bigint literal: TypeScript 6's
+ * `Type.isLiteral()`. TypeScript 7's `isLiteralType()` also counts `true`
+ * and `false`, which would change the examples of boolean parameters.
+ *
+ * @private
+ */
+function _isLiteral(t: Type): boolean {
+  return Boolean(
+    t.flags &
+    (TypeFlags.StringLiteral |
+      TypeFlags.NumberLiteral |
+      TypeFlags.BigIntLiteral),
+  );
+}
+
+/**
  * Analyse SDK declarations together with implementation bindings.
  */
 export class SdkAnalyzer {
-  private readonly program: ts.Program;
-  private readonly checker: ts.TypeChecker;
+  private readonly program: Program;
+  private readonly checker: Checker;
   private readonly typesDir: string;
-  private readonly printer = ts.createPrinter({ removeComments: true });
+  /** Rendered declarations, by file and position. */
+  private readonly rendered = new Map<string, TypeDeclaration>();
+  /** Resolved type references, by file and referenced name. */
+  private readonly resolved = new Map<string, SdkDeclaration[]>();
 
   /**
    * @param {String} typesIndex - path to the SDK declarations index.d.ts
    */
   constructor(typesIndex: string) {
     this.typesDir = path.dirname(path.resolve(typesIndex));
-    this.program = ts.createProgram([typesIndex], {
+    this.program = compiler().createProgram([typesIndex], {
       ...sdkCompilerOptions(),
       noEmit: true,
     });
-    this.checker = this.program.getTypeChecker();
+    this.checker = this.program.getProject().checker;
+  }
+
+  /** Release the compiler's program. The analyzer cannot be used after. */
+  dispose(): void {
+    this.program.dispose();
+  }
+
+  /**
+   * Print a node as source text.
+   *
+   * @private
+   */
+  private _print(node: Node): string {
+    return compiler().printer.printNode(node);
   }
 
   /**
@@ -556,7 +719,7 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _isSdkDecl(decl: ts.Declaration): boolean {
+  private _isSdkDecl(decl: Declaration): boolean {
     const file = decl.getSourceFile().fileName;
     return this._isSdkFile(file) && !/[\\/]runtime\.d\.ts$/.test(file);
   }
@@ -566,14 +729,34 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _resolveRef(node: ts.TypeReferenceNode): SdkDeclaration[] {
+  private _resolveRef(node: TypeReferenceNode): SdkDeclaration[] {
+    // A name means the same type throughout one file, and each lookup is a
+    // compiler round trip, so resolve each name once per file.
+    const key = `${node.getSourceFile().fileName}:${node.typeName.getText()}`;
+    let out = this.resolved.get(key);
+    if (!out) {
+      out = this._resolveRefUncached(node);
+      this.resolved.set(key, out);
+    }
+    return out;
+  }
+
+  /**
+   * Resolve a type reference to SDK declarations, asking the compiler.
+   *
+   * @private
+   */
+  private _resolveRefUncached(node: TypeReferenceNode): SdkDeclaration[] {
     let sym = this.checker.getSymbolAtLocation(node.typeName);
-    if (sym && sym.flags & ts.SymbolFlags.Alias) {
+    if (sym && sym.flags & SymbolFlags.Alias) {
       sym = this.checker.getAliasedSymbol(sym);
     }
-    return (sym?.declarations ?? []).filter(
-      (d): d is SdkDeclaration => _isRenderable(d) && this._isSdkDecl(d),
-    );
+    return (sym?.declarations ?? [])
+      .map((d) => d.resolve())
+      .filter(
+        (d): d is SdkDeclaration =>
+          d !== undefined && _isRenderable(d) && this._isSdkDecl(d),
+      );
   }
 
   /**
@@ -581,9 +764,9 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _docOf(name: ts.Node | undefined): string {
+  private _docOf(name: Node | undefined): string {
     const sym = name ? this.checker.getSymbolAtLocation(name) : undefined;
-    return ts.displayPartsToString(sym?.getDocumentationComment(this.checker));
+    return sym?.getDocumentationComment(this.checker) ?? "";
   }
 
   /**
@@ -591,8 +774,8 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _propertyType(p: ts.Symbol): ts.Type | undefined {
-    const decl = p.valueDeclaration ?? p.declarations?.[0];
+  private _propertyType(p: Symbol): Type | undefined {
+    const decl = (p.valueDeclaration ?? p.declarations[0])?.resolve();
     return decl ? this.checker.getTypeOfSymbolAtLocation(p, decl) : undefined;
   }
 
@@ -601,10 +784,10 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _isPlainObject(t: ts.Type | undefined): boolean {
+  private _isPlainObject(t: Type | undefined): boolean {
     return (
       t !== undefined &&
-      Boolean(t.flags & ts.TypeFlags.Object) &&
+      Boolean(t.flags & TypeFlags.Object) &&
       !this.checker.isArrayType(t)
     );
   }
@@ -615,17 +798,34 @@ export class SdkAnalyzer {
    * @private
    */
   private _render(decl: SdkDeclaration): TypeDeclaration {
-    if (ts.isInterfaceDeclaration(decl)) {
+    // Each render asks the compiler for every member's documentation and
+    // printed text, and most types are referenced by many methods: GitHub's
+    // API renders 8,000 declarations, mostly repeats, which took 10 seconds
+    // of compiler round trips without this cache.
+    const key = `${decl.getSourceFile().fileName}:${decl.pos}`;
+    let out = this.rendered.get(key);
+    if (!out) {
+      out = this._renderUncached(decl);
+      this.rendered.set(key, out);
+    }
+    return { ...out };
+  }
+
+  /**
+   * Render an SDK declaration compactly with member documentation.
+   *
+   * @private
+   */
+  private _renderUncached(decl: SdkDeclaration): TypeDeclaration {
+    if (isInterfaceDeclaration(decl)) {
       return this._renderInterface(decl);
     }
-    if (ts.isTypeAliasDeclaration(decl)) {
+    if (isTypeAliasDeclaration(decl)) {
       return this._renderAlias(decl);
     }
     return {
       name: decl.name.text,
-      declaration: this.printer
-        .printNode(ts.EmitHint.Unspecified, decl, decl.getSourceFile())
-        .trim(),
+      declaration: this._print(decl).trim(),
     };
   }
 
@@ -634,7 +834,7 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _renderInterface(decl: ts.InterfaceDeclaration): TypeDeclaration {
+  private _renderInterface(decl: InterfaceDeclaration): TypeDeclaration {
     const sf = decl.getSourceFile();
     const heritage = decl.heritageClauses
       ? ` ${decl.heritageClauses.map((h) => h.getText(sf)).join(" ")}`
@@ -642,9 +842,16 @@ export class SdkAnalyzer {
     const hidden = decl.members.length - MAX_MEMBERS;
     const lines = [
       `interface ${decl.name.text}${heritage} {`,
-      ...decl.members
-        .slice(0, MAX_MEMBERS)
-        .map((m) => `  ${this._renderMember(m, sf)}`),
+      // One batch for all members: each needs a symbol, its documentation
+      // and its printed text, and separate requests cost a compiler round
+      // trip each.
+      ...compiler()
+        .batch(
+          ...decl.members
+            .slice(0, MAX_MEMBERS)
+            .map((m) => this._renderMember(m)),
+        )
+        .map((line) => `  ${line}`),
       ...(hidden > 0 ? [`  // … ${hidden} more members`] : []),
       "}",
     ];
@@ -656,11 +863,15 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _renderMember(m: ts.TypeElement, sf: ts.SourceFile): string {
-    const doc = _compact(this._docOf(m.name));
-    const text = _compact(
-      this.printer.printNode(ts.EmitHint.Unspecified, m, sf),
+  private *_renderMember(m: TypeElement): APIRequestGenerator<string> {
+    const name = getNameOfDeclaration(m);
+    const sym = name
+      ? yield* this.checker.getSymbolAtLocation.gen(name)
+      : undefined;
+    const doc = _compact(
+      sym ? yield* sym.getDocumentationComment.gen(this.checker) : "",
     );
+    const text = _compact(yield* compiler().printer.printNode.gen(m));
     return `${text}${doc ? ` // ${doc.slice(0, 160)}` : ""}`;
   }
 
@@ -669,12 +880,15 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _renderAlias(decl: ts.TypeAliasDeclaration): TypeDeclaration {
+  private _renderAlias(decl: TypeAliasDeclaration): TypeDeclaration {
     const type = this.checker.getTypeAtLocation(decl.name);
+    const sf = decl.getSourceFile();
     const body =
-      type.isUnion() && type.types.every((t) => t.isLiteral())
-        ? type.types.map((t) => this.checker.typeToString(t)).join(" | ")
-        : _compact(decl.type.getText(decl.getSourceFile()));
+      type.isUnionType() && type.getTypes().every(_isLiteral)
+        ? _inSourceOrder(type.getTypes() as LiteralType[], _aliasText(decl))
+            .map((t) => this.checker.typeToString(t))
+            .join(" | ")
+        : _compact(decl.type.getText(sf));
     return {
       name: decl.name.text,
       declaration: `type ${decl.name.text} = ${body};`,
@@ -686,18 +900,20 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _collectTypes(roots: ts.Node[]): TypeDeclaration[] {
+  private _collectTypes(roots: Node[]): TypeDeclaration[] {
     const out: TypeDeclaration[] = [];
     const seen = new Set<string>();
-    let frontier: ts.Node[] = roots;
+    let frontier: Node[] = roots;
     for (
       let depth = 0;
       depth < MAX_TYPE_DEPTH && frontier.length > 0;
       depth++
     ) {
-      const next: ts.Node[] = [];
-      const visit = (n: ts.Node) => {
-        if (ts.isTypeReferenceNode(n)) {
+      const next: Node[] = [];
+      const visit = (n: Node) => {
+        // TypeScript 7 parses an interface's `extends Base` as a type
+        // reference; TypeScript 6 did not, and base types were never listed.
+        if (isTypeReferenceNode(n) && !isHeritageClause(n.parent)) {
           for (const decl of this._resolveRef(n)) {
             const name = decl.name.text;
             if (!seen.has(name) && out.length < MAX_REFERENCED_TYPES) {
@@ -707,7 +923,7 @@ export class SdkAnalyzer {
             }
           }
         }
-        ts.forEachChild(n, visit);
+        n.forEachChild(visit);
       };
       frontier.forEach(visit);
       frontier = next;
@@ -720,8 +936,8 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _example(type: ts.Type, hint: unknown, depth: number): string {
-    const fromUnion = type.isUnion()
+  private _example(type: Type, hint: unknown, depth: number): string {
+    const fromUnion = type.isUnionType()
       ? this._unionExample(type, hint, depth)
       : undefined;
     return (
@@ -738,17 +954,20 @@ export class SdkAnalyzer {
    * @private
    */
   private _unionExample(
-    type: ts.UnionType,
+    type: UnionType,
     hint: unknown,
     depth: number,
   ): string | undefined {
-    const nonNull = type.types.filter(
-      (t) => !(t.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)),
+    const nonNull = type
+      .getTypes()
+      .filter((t) => !(t.flags & (TypeFlags.Undefined | TypeFlags.Null)));
+    const literals = this._declaredOrder(
+      type,
+      nonNull.filter(_isLiteral) as LiteralType[],
     );
-    const literals = nonNull.filter((t) => t.isLiteral());
     if (
       hint !== undefined &&
-      literals.some((t) => (t as ts.LiteralType).value === hint)
+      literals.some((t) => (t as LiteralType).value === hint)
     ) {
       return JSON.stringify(hint);
     }
@@ -762,24 +981,34 @@ export class SdkAnalyzer {
   }
 
   /**
+   * A union's literal members in the order its type alias declares them
+   * (see {@link _inSourceOrder}), or as given for a union without an alias.
+   *
+   * @private
+   */
+  private _declaredOrder(
+    union: UnionType,
+    literals: LiteralType[],
+  ): LiteralType[] {
+    const alias = union.getAliasSymbol()?.declarations[0]?.resolve();
+    return alias ? _inSourceOrder(literals, _aliasText(alias)) : literals;
+  }
+
+  /**
    * Example for a date, array or object type.
    *
    * @private
    */
-  private _structuredExample(
-    type: ts.Type,
-    hint: unknown,
-    depth: number,
-  ): string {
+  private _structuredExample(type: Type, hint: unknown, depth: number): string {
     if (this.checker.typeToString(type) === "Date") {
       return `new Date(${JSON.stringify(typeof hint === "string" ? hint : "2026-01-31")})`;
     }
     if (this.checker.isArrayType(type)) {
-      const [elem] = this.checker.getTypeArguments(type as ts.TypeReference);
+      const [elem] = this.checker.getTypeArguments(type as TypeReference);
       const h = Array.isArray(hint) ? hint[0] : undefined;
       return elem ? `[${this._example(elem, h, depth + 1)}]` : "[]";
     }
-    if (type.flags & ts.TypeFlags.Object && depth < 3) {
+    if (type.flags & TypeFlags.Object && depth < 3) {
       return this._objectExample(type, hint, depth);
     }
     return "undefined";
@@ -790,10 +1019,10 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _objectExample(type: ts.Type, hint: unknown, depth: number): string {
+  private _objectExample(type: Type, hint: unknown, depth: number): string {
     const props = type
       .getProperties()
-      .filter((p) => !(p.flags & ts.SymbolFlags.Optional));
+      .filter((p) => !(p.flags & SymbolFlags.Optional));
     if (props.length === 0) {
       return "{}";
     }
@@ -823,9 +1052,12 @@ export class SdkAnalyzer {
       problems: [],
       methods: [],
     };
-    for (const sf of this.program.getSourceFiles()) {
-      if (this._isSdkFile(sf.fileName)) {
-        ts.forEachChild(sf, (node) => this._analyzeClass(sf, node, run));
+    for (const fileName of this.program.getSourceFileNames()) {
+      const sf = this._isSdkFile(fileName)
+        ? this.program.getSourceFile(fileName)
+        : undefined;
+      if (sf) {
+        sf.forEachChild((node) => this._analyzeClass(sf, node, run));
       }
     }
     for (const cls of impl.keys()) {
@@ -857,8 +1089,8 @@ export class SdkAnalyzer {
    *
    * @private
    */
-  private _analyzeClass(sf: ts.SourceFile, node: ts.Node, run: AnalyzeRun) {
-    if (!ts.isClassDeclaration(node) || !node.name) {
+  private _analyzeClass(sf: SourceFile, node: Node, run: AnalyzeRun) {
+    if (!isClassDeclaration(node) || !node.name) {
       return;
     }
     const cls = node.name.text;
@@ -893,7 +1125,7 @@ export class SdkAnalyzer {
    * @private
    */
   private _method(
-    sf: ts.SourceFile,
+    sf: SourceFile,
     cls: string,
     m: NamedMethod,
     binding: ImplBinding,
@@ -912,9 +1144,7 @@ export class SdkAnalyzer {
       methodName: name,
       httpMethod: binding.httpMethod,
       path: binding.path,
-      signature: _compact(
-        this.printer.printNode(ts.EmitHint.Unspecified, m, sf),
-      ).replace(/;$/, ""),
+      signature: _compact(this._print(m)).replace(/;$/, ""),
       parameters: params.map(({ name: n, type, optional }) => ({
         name: n,
         type,
@@ -928,9 +1158,7 @@ export class SdkAnalyzer {
       ),
       requiredArguments: args.requiredArguments,
       documentation: this._docOf(m.name).trim(),
-      deprecated: ts
-        .getJSDocTags(m)
-        .some((t) => t.tagName.text === "deprecated"),
+      deprecated: getJSDocTags(m).some((t) => t.tagName.text === "deprecated"),
       example: _exampleBody(
         `sdk.${cls}.${name}(${args.exampleArgs})`,
         returnType,
@@ -969,7 +1197,7 @@ export class SdkAnalyzer {
       this.checker.getTypeAtLocation(p.node),
     );
     const ref =
-      p.node.type && ts.isTypeReferenceNode(p.node.type)
+      p.node.type && isTypeReferenceNode(p.node.type)
         ? this._resolveRef(p.node.type)[0]
         : undefined;
     return {
@@ -1012,7 +1240,7 @@ export class SdkAnalyzer {
    * @private
    */
   private _hintObject(
-    type: ts.Type,
+    type: Type,
     hints: ExampleHints,
   ): Record<string, unknown> {
     const out: Record<string, unknown> = {};

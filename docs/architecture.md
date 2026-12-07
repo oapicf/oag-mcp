@@ -71,11 +71,11 @@ test API (11 operations) on a developer machine.
 
 | Part | Technology | Why |
 | --- | --- | --- |
-| Language and runtime | TypeScript, on Node.js 22 or later | Typed throughout, and the MCP, TypeScript compiler and bundler tools it builds on are Node.js libraries. |
+| Language and runtime | TypeScript, on Node.js 22 or later | Typed throughout, and the MCP, TypeScript compiler and bundler tools it builds on are Node.js packages. |
 | MCP | `@modelcontextprotocol/server`, `@modelcontextprotocol/node` | The official SDK, for both transports and OAuth resource server support. |
 | Sandbox | Deno 2 (2.5 or later), from the `deno` npm package | A separate process with a deny-by-default permission model, and the standard web runtime typescript-fetch SDKs target ([ADR 2](decisions/0002-real-sdk-in-a-deno-sandbox.md)). |
 | OpenAPI | `@apidevtools/swagger-parser`, `openapi-sampler` | Validates and dereferences documents without fetching remote references; generates example values. |
-| SDK analysis | TypeScript compiler API (`typescript`) | Reads the generated code to bind methods, extracts exact signatures, emits declarations and type-checks agent code against them ([ADR 4](decisions/0004-bind-methods-by-static-analysis.md)). |
+| SDK analysis | TypeScript 7's compiler API (`typescript7`), the native compiler running as its own process | Reads the generated code to bind methods, extracts exact signatures, emits declarations and type-checks agent code against them ([ADR 4](decisions/0004-bind-methods-by-static-analysis.md), [ADR 10](decisions/0010-typescript-7-native-compiler.md)). |
 | Bundling | `esbuild` | Turns the SDK and its dependencies into one module the sandbox can load. |
 | Search | `minisearch`, `stopword`, `stemmer` | An in-memory full-text index with English stop words and stemming, small enough to build at every start-up. |
 | Authentication | `jose` | Validates JWT access tokens for OAuth MCP callers against the issuer's keys. |
@@ -83,7 +83,7 @@ test API (11 operations) on a developer machine.
 | Logging | `pino`, `pino-pretty`, `sonic-boom` | Fast structured logging with synchronous writes, so a failing audit destination is noticed at once ([ADR 7](decisions/0007-logging-in-opentelemetry-and-ocsf.md)). |
 | Packaging | `tar`, `semver`, `which` | Safe extraction of SDK archives, generator and Deno version checks, finding Deno on `PATH`. |
 | CLI | `bagofcli` | Command and option definitions, with validation, from `conf/commands.json`. |
-| Build | Olympia Makefile, `tsc`, ESLint, Prettier, Mocha, c8, TypeDoc | The standard tooling of Olympia projects ([ADR 9](decisions/0009-typescript-and-olympia-build.md)). |
+| Build | Olympia Makefile, `tsc`, ESLint, Prettier, Mocha, c8, TypeDoc | The standard tooling of Olympia projects ([ADR 9](decisions/0009-typescript-and-olympia-build.md)). `tsc` is TypeScript 7; ESLint's TypeScript support and TypeDoc run on TypeScript 6 until they support 7 ([ADR 10](decisions/0010-typescript-7-native-compiler.md)). |
 
 ## Diagrams
 
@@ -104,8 +104,10 @@ flowchart LR
 ```
 
 Everything runs in one OAG-MCP process, except agent code, which runs in a
-separate sandbox process for each `execute` call. The sandbox has no way out
-except the bridge to the request broker.
+separate sandbox process for each `execute` call, and the TypeScript
+compiler, a native process OAG-MCP starts from its own installation and
+talks to over pipes ([ADR 10](decisions/0010-typescript-7-native-compiler.md)).
+The sandbox has no way out except the bridge to the request broker.
 
 ```mermaid
 flowchart TB

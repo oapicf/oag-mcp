@@ -10,7 +10,6 @@ import {
   REQUIRED_RUNTIME_EXPORTS,
   bundleSdk,
   copyDeclarations,
-  copyTsLibs,
   emitDeclarations,
   sdkCompilerOptions,
 } from "../../lib/prepare/bundle.js";
@@ -176,18 +175,5 @@ describe("bundle - copyDeclarations", function () {
     assert(fs.existsSync(path.join(out, "apis", "PetsApi.d.ts")));
     refute(fs.existsSync(path.join(out, "index.js")));
     refute(fs.existsSync(path.join(out, "esm")));
-  });
-});
-
-describe("bundle - copyTsLibs", function () {
-  it("should copy the agent libs and every lib they reference", function () {
-    const out = tmpDir();
-    const copied = copyTsLibs(out);
-    for (const name of [...AGENT_TS_LIBS, "lib.es5.d.ts", "lib.es2021.d.ts"]) {
-      assert.contains(copied, name);
-      assert(fs.existsSync(path.join(out, name)), name);
-    }
-    assert.equals(copied, [...copied].sort());
-    assert.equals(new Set(copied).size, copied.length);
   });
 });

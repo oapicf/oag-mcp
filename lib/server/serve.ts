@@ -48,6 +48,7 @@ import { type Config, browserOrigin } from "../config.js";
 import type { Executor } from "../executor/types.js";
 import { SecretResolver } from "../util/secrets.js";
 import { OagMcpError } from "../errors.js";
+import { closeCompiler } from "../util/compiler.js";
 import type { Logs } from "../logging/logger.js";
 import { secrets } from "../util/redact.js";
 import {
@@ -183,6 +184,9 @@ export async function servePrepared(
       try {
         await close();
       } finally {
+        // The compiler runs as its own process; a later server in this
+        // process starts a new one when it needs it.
+        closeCompiler();
         if (prepared.cleanup()) {
           logs.op("info", "prepare.workspace.cleaned", { outcome: "success" });
         }

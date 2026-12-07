@@ -7,34 +7,52 @@
  *
  * @module executor/typecheck
  */
-import fs from "node:fs";
 import path from "node:path";
 
-import ts from "typescript";
+import { createFileSystemLayer } from "typescript7/fs";
+import type { RawCompilerOptions } from "typescript7/proto";
+import {
+  DiagnosticCategory,
+  type API,
+  type Diagnostic as TsDiagnostic,
+  type Snapshot,
+} from "typescript7/sync";
 
 import { sdkCompilerOptions } from "../prepare/bundle.js";
+import { closeCompiler, compiler } from "../util/compiler.js";
 import { mapDiagnostic, wrapForTypecheck } from "./code-policy.js";
 import type { Diagnostic } from "./types.js";
 
+/** The base snapshot that each check updates, and the compiler holding it. */
+interface Base {
+  api: API;
+  snapshot: Snapshot;
+  /** The synthetic program's project id within the snapshot. */
+  projectId: Parameters<Snapshot["getProgram"]>[0];
+}
+
 /**
- * A persistent language service over the prepared SDK declarations.
+ * Type-checks agent code against the prepared SDK declarations.
+ *
+ * The first check builds a snapshot holding a program of the `sdk` binding
+ * and a placeholder for the agent code. Each check then runs the compiler on
+ * that snapshot with only the agent file replaced, served from memory and
+ * never written to disk, so the SDK's declarations are parsed and bound once.
+ * Building a fresh program per check instead is ten times slower on a large
+ * SDK (577 ms against 41 ms for GitHub's 1,500-operation API).
  */
 export class AgentTypeChecker {
-  private readonly service: ts.LanguageService;
   private readonly agentFile: string;
-  private readonly libDir: string;
-  private version = 0;
-  private current = "";
-  private readonly options: ts.CompilerOptions;
+  private readonly bindingFile: string;
+  private readonly options: RawCompilerOptions;
+  private base: Base | undefined;
 
   /**
    * @param {String} sdkDir - workspace sdk/ directory (contains types/ and sdk-binding.d.ts)
-   * @param {String} libDir - directory with TypeScript lib files
    */
-  constructor(sdkDir: string, libDir: string) {
-    this.libDir = libDir;
+  constructor(sdkDir: string) {
     this.agentFile = path.join(sdkDir, "__agent__.ts");
-    const bindingFile = path.join(sdkDir, "sdk-binding.d.ts");
+    this.bindingFile = path.join(sdkDir, "sdk-binding.d.ts");
     this.options = {
       ...sdkCompilerOptions(),
       noEmit: true,
@@ -45,45 +63,35 @@ export class AgentTypeChecker {
       noImplicitReturns: false,
       allowUnreachableCode: true,
     };
-    const snapshots = new Map<string, ts.IScriptSnapshot>();
-    const host: ts.LanguageServiceHost = {
-      getCompilationSettings: () => this.options,
-      getScriptFileNames: () => [bindingFile, this.agentFile],
-      getScriptVersion: (f) =>
-        f === this.agentFile ? String(this.version) : "0",
-      getScriptSnapshot: (f) => {
-        if (f === this.agentFile) {
-          return ts.ScriptSnapshot.fromString(this.current);
-        }
-        let snap = snapshots.get(f);
-        if (!snap) {
-          if (!fs.existsSync(f)) {
-            return undefined;
-          }
-          snap = ts.ScriptSnapshot.fromString(fs.readFileSync(f, "utf8"));
-          snapshots.set(f, snap);
-        }
-        return snap;
-      },
-      getCurrentDirectory: () => sdkDir,
-      getDefaultLibFileName: () => path.join(this.libDir, "lib.es2022.d.ts"),
-      fileExists: (f) => f === this.agentFile || fs.existsSync(f),
-      readFile: (f) => this._readFile(f),
-      readDirectory: ts.sys.readDirectory,
-      directoryExists: ts.sys.directoryExists,
-      getDirectories: ts.sys.getDirectories,
-    };
-    this.service = ts.createLanguageService(host, ts.createDocumentRegistry());
   }
 
   /**
-   * The agent code being checked, or a file from disk (undefined when
-   * missing).
+   * The base snapshot, built on first use and again after the compiler
+   * restarted.
    *
    * @private
    */
-  private _readFile(f: string): string | undefined {
-    return f === this.agentFile ? this.current : ts.sys.readFile(f);
+  private _base(): Base {
+    const api = compiler();
+    if (this.base?.api !== api) {
+      const snapshot = api.createSnapshot({
+        createPrograms: [
+          {
+            rootFiles: [this.bindingFile, this.agentFile],
+            compilerOptions: this.options,
+          },
+        ],
+        fileSystem: createFileSystemLayer([
+          [this.agentFile, wrapForTypecheck("")],
+        ]),
+      });
+      this.base = {
+        api,
+        snapshot,
+        projectId: snapshot.operation.createdPrograms[0].getProject().id,
+      };
+    }
+    return this.base;
   }
 
   /**
@@ -93,19 +101,34 @@ export class AgentTypeChecker {
    * @return {Array} diagnostics (empty when the code type-checks)
    */
   check(code: string): Diagnostic[] {
-    this.current = wrapForTypecheck(code);
-    this.version++;
-    const diags = [
-      ...this.service.getSyntacticDiagnostics(this.agentFile),
-      ...this.service.getSemanticDiagnostics(this.agentFile),
-    ].filter((d) => d.category === ts.DiagnosticCategory.Error);
+    let diags: TsDiagnostic[] = [];
+    try {
+      const base = this._base();
+      base.api.runWithTemporaryFileUpdate(
+        base.snapshot,
+        this.agentFile,
+        wrapForTypecheck(code),
+        (snapshot) => {
+          const program = snapshot.getProgram(base.projectId)!;
+          diags = [
+            ...program.getSyntacticDiagnostics(this.agentFile),
+            ...program.getSemanticDiagnostics(this.agentFile),
+          ];
+        },
+      );
+    } catch (err) {
+      // A compiler that failed may have exited: start a new one next time.
+      this.base = undefined;
+      closeCompiler();
+      throw err;
+    }
     return diags
+      .filter((d) => d.category === DiagnosticCategory.Error)
       .map(mapDiagnostic)
-      .filter((d): d is Diagnostic => Boolean(d))
       .slice(0, 10);
   }
 
-  /** Warm the language service so the first agent call is fast. */
+  /** Build the base snapshot so the first agent call is fast. */
   warmUp(): void {
     this.check("return 1;");
   }

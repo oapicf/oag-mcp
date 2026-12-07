@@ -106,13 +106,13 @@ describe("prepare - prepareSdk", function () {
         WORKSPACE_PATHS.runner,
         WORKSPACE_PATHS.binding,
         path.join(WORKSPACE_PATHS.types, "index.d.ts"),
-        path.join(WORKSPACE_PATHS.tsLib, "lib.es2022.d.ts"),
       ]) {
         assert(fs.existsSync(path.join(ws, p)), p);
       }
       const { info } = prepared;
       assert.equals(info.target.sdkLayout, "source");
       assert.equals(info.target.oagVersion, "7.26.0");
+      assert.match(info.tools.typescript, /^7\./);
       assert.equals(info.target.sdkPackage!.name, "petclinic-sdk");
       assert.equals(info.inputs.spec.fileName, "openapi.yaml");
       assert.match(info.inputs.spec.sha256, /^[0-9a-f]{64}$/);

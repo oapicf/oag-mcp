@@ -1,7 +1,7 @@
 "use strict";
 import referee from "@sinonjs/referee";
 
-import ts from "typescript";
+import { DiagnosticCategory } from "typescript7/sync";
 
 import {
   findViolations,
@@ -123,18 +123,13 @@ describe("code-policy - mapDiagnostic", function () {
   it("should report a diagnostic without a source position at line 0", function () {
     assert.equals(
       mapDiagnostic({
-        category: ts.DiagnosticCategory.Error,
+        category: DiagnosticCategory.Error,
         code: 1234,
-        file: undefined,
-        start: undefined,
-        length: undefined,
-        messageText: {
-          messageText: "outer",
-          category: 1,
-          code: 1,
-          next: [{ messageText: "inner", category: 1, code: 2 }],
-        },
-      } as ts.Diagnostic),
+        pos: 0,
+        end: 0,
+        text: "outer",
+        messageChain: [{ category: 1, code: 2, pos: 0, end: 0, text: "inner" }],
+      }),
       { line: 0, column: 0, code: 1234, message: "outer\n  inner" },
     );
   });

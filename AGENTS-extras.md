@@ -30,3 +30,23 @@ Guidelines:
 - Dependencies point one way: a module's `types.ts` may import from
   `lib/types.ts`, but `lib/types.ts` never imports from a module.
 - Public contracts are re-exported from `lib/index.ts` for programmatic users.
+
+## The TypeScript compiler
+
+OAG-MCP runs TypeScript 7's native compiler, installed under the npm alias
+`typescript7`. TypeScript 6 is installed as `typescript` only because
+ESLint's TypeScript support and TypeDoc still need it
+([ADR 10](docs/decisions/0010-typescript-7-native-compiler.md)).
+
+- In `lib/`, import compiler types and helpers from `typescript7/*`
+  (`typescript7/sync`, `typescript7/ast`, `typescript7/ast/is`, …), never
+  from `typescript`: that would be the old compiler, and nothing would
+  warn.
+- Reach the compiler through `compiler()` in `lib/util/compiler.ts`, never
+  `new API()`: there is one compiler process per OAG-MCP process.
+- Each compiler request is a round trip to that process. Do not ask for the
+  same thing repeatedly in a loop: cache it, or batch independent requests
+  with `compiler().batch(...)` and the requests' `.gen` forms, as
+  `lib/prepare/analyze.ts` does.
+- Pass compiler options as enum values (`ScriptTarget.ES2022`), not strings:
+  the 7.1 compiler crashes on an option of the wrong type.
