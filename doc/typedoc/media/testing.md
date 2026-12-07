@@ -42,14 +42,17 @@ make lint                   # ESLint, then the OCSF conformance check
 make complexity             # complexity report in stage/gh-pages/complexity/
 ```
 
-- **Type checking.** `tsc --noEmit` checks `lib/`, `test/` and
-  `test-integration/` against `tsconfig.json`. The tests run through tsx, which does not
+- **Type checking.** `tsc --noEmit`, TypeScript 7's compiler, checks `lib/`,
+  `test/` and `test-integration/` against `tsconfig.json`. The tests run through tsx, which does not
   type-check, so `make test`, `make test-integration` and `make coverage` each
   run `make typecheck` first.
 - **Formatting.** Prettier formats `lib`, `test`, `test-integration`,
   `assets`, `bin` and `eslint.config.js`. `make style` rewrites the files;
   `prettier --check` with the same paths only reports.
-- **ESLint**, with typescript-eslint, checks the whole repository. It fails
+- **ESLint**, with typescript-eslint, checks the whole repository.
+  typescript-eslint, like TypeDoc, still needs TypeScript 6, which is
+  installed alongside TypeScript 7 for them
+  ([ADR 10](decisions/0010-typescript-7-native-compiler.md)). It fails
   for any function in `lib/` with a cyclomatic complexity above 10, the same
   limit (`COMPLEXITY_MAX`) that `make complexity` reports against.
 - **OCSF conformance** runs at the end of `make lint`, through Olympia's
@@ -101,7 +104,9 @@ make test-integration       # test-integration/**/*.ts, report in stage/gh-pages
 
 The integration tests in `test-integration/` start the real `oag-mcp`
 command, from the source tree and, in the packaging test, from a globally
-installed package, and talk to it as an MCP client would. Around it, the
+installed package, and talk to it as an MCP client would. The command runs
+from `dist/`, so `test-integration/build.ts` rebuilds `dist/` before the
+first test, and the tests never run code from an earlier build. Around it, the
 helpers in `test-integration/helpers/` provide:
 
 - **a mock API** (`mock-api.ts`), the Pet Clinic API on a local port. It

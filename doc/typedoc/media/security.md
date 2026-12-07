@@ -194,8 +194,9 @@ lists every check and response, and the
 
 Preparing the SDK at start-up does not weaken any of the above:
 
-- **The SDK is read, never run, on the host.** The TypeScript compiler API
-  and esbuild parse and bundle it; its code runs only inside the Deno
+- **The SDK is read, never run, on the host.** The TypeScript compiler,
+  which OAG-MCP runs from its own installation, and esbuild parse and bundle
+  it; its code runs only inside the Deno
   sandbox, first in a start-up verification run that cannot make API calls.
   No package manager, lifecycle script or SDK build script is run, and the
   supplied SDK is never written to.

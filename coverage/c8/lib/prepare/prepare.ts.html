@@ -25,7 +25,7 @@
             <div class='fl pad1y space-right2'>
                 <span class="strong">100% </span>
                 <span class="quiet">Statements</span>
-                <span class='fraction'>418/418</span>
+                <span class='fraction'>419/419</span>
             </div>
         
             
@@ -46,7 +46,7 @@
             <div class='fl pad1y space-right2'>
                 <span class="strong">100% </span>
                 <span class="quiet">Lines</span>
-                <span class='fraction'>418/418</span>
+                <span class='fraction'>419/419</span>
             </div>
         
             
@@ -481,12 +481,8 @@
 <a name='L416'></a><a href='#L416'>416</a>
 <a name='L417'></a><a href='#L417'>417</a>
 <a name='L418'></a><a href='#L418'>418</a>
-<a name='L419'></a><a href='#L419'>419</a></td><td class="line-coverage quiet"><span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
+<a name='L419'></a><a href='#L419'>419</a>
+<a name='L420'></a><a href='#L420'>420</a></td><td class="line-coverage quiet"><span class="cline-any cline-yes">1x</span>
 <span class="cline-any cline-yes">1x</span>
 <span class="cline-any cline-yes">1x</span>
 <span class="cline-any cline-yes">1x</span>
@@ -761,13 +757,14 @@
 <span class="cline-any cline-yes">7x</span>
 <span class="cline-any cline-yes">7x</span>
 <span class="cline-any cline-yes">7x</span>
+<span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-yes">1x</span>
 <span class="cline-any cline-yes">7x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
-<span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-yes">7x</span>
 <span class="cline-any cline-yes">7x</span>
 <span class="cline-any cline-yes">7x</span>
 <span class="cline-any cline-yes">7x</span>
@@ -790,6 +787,9 @@
 <span class="cline-any cline-yes">7x</span>
 <span class="cline-any cline-yes">7x</span>
 <span class="cline-any cline-yes">7x</span>
+<span class="cline-any cline-yes">7x</span>
+<span class="cline-any cline-yes">7x</span>
+<span class="cline-any cline-yes">7x</span>
 <span class="cline-any cline-yes">1x</span>
 <span class="cline-any cline-yes">7x</span>
 <span class="cline-any cline-yes">7x</span>
@@ -846,6 +846,8 @@
 <span class="cline-any cline-yes">7x</span>
 <span class="cline-any cline-yes">6x</span>
 <span class="cline-any cline-yes">1x</span>
+<span class="cline-any cline-yes">14x</span>
+<span class="cline-any cline-yes">14x</span>
 <span class="cline-any cline-yes">14x</span>
 <span class="cline-any cline-yes">14x</span>
 <span class="cline-any cline-yes">14x</span>
@@ -942,12 +944,7 @@ import {
   packageRoot,
 } from "../util/version.js";
 import { SdkAnalyzer, scanImplementation } from "./analyze.js";
-import {
-  bundleSdk,
-  copyDeclarations,
-  copyTsLibs,
-  emitDeclarations,
-} from "./bundle.js";
+import { bundleSdk, copyDeclarations, emitDeclarations } from "./bundle.js";
 import { type SdkInspection, inspectSdk } from "./compat.js";
 import { buildRecords, hintsForOperation } from "./method-records.js";
 import {
@@ -1136,7 +1133,7 @@ function _compatibility(
 }
 &nbsp;
 /**
- * Stage 3: declarations, execution bundle, TypeScript libs and the runner.
+ * Stage 3: declarations, execution bundle and the runner.
  *
  * @private
  */
@@ -1170,7 +1167,6 @@ async function _sdk(
     bytes: bundle.bytes,
     exports: bundle.exports.length,
   });
-  copyTsLibs(path.join(ws.dir, WORKSPACE_PATHS.tsLib));
   fs.mkdirSync(path.dirname(path.join(ws.dir, WORKSPACE_PATHS.runner)), {
     recursive: true,
   });
@@ -1202,9 +1198,14 @@ function _index(
   const impl = scanImplementation(insp.apiFiles);
   const analyzer = new SdkAnalyzer(path.join(typesDir, "index.d.ts"));
   const byKey = new Map(spec.operations.map((o) =&gt; [o.key, o]));
-  const methods = analyzer.analyze(impl, (m, p) =&gt;
-    hintsForOperation(byKey.get(`${m} ${p}`)),
-  );
+  let methods;
+  try {
+    methods = analyzer.analyze(impl, (m, p) =&gt;
+      hintsForOperation(byKey.get(`${m} ${p}`)),
+    );
+  } finally {
+    analyzer.dispose();
+  }
   const { records, bindings, unmapped } = buildRecords(spec, methods);
   const warnings = unmapped.map(
     (u) =&gt;
@@ -1266,7 +1267,9 @@ export async function prepareSdk(opts: PrepareOptions): Promise&lt;PreparedSdk&g
           : undefined,
       },
       tools: {
-        typescript: dependencyVersion("typescript"),
+        // The compiler OAG-MCP runs is TypeScript 7, installed as
+        // `typescript7`; `typescript` is TypeScript 6, for dev tools only.
+        typescript: dependencyVersion("typescript7"),
         esbuild: dependencyVersion("esbuild"),
       },
       inputs: {
@@ -1324,7 +1327,7 @@ export async function prepareSdk(opts: PrepareOptions): Promise&lt;PreparedSdk&g
             <div class='footer quiet pad2 space-top1 center small'>
                 Code coverage generated by
                 <a href="https://istanbul.js.org/" target="_blank" rel="noopener noreferrer">istanbul</a>
-                at 2026-12-06T13:38:19.138Z
+                at 2026-12-07T12:34:22.526Z
             </div>
         <script src="../../prettify.js"></script>
         <script>

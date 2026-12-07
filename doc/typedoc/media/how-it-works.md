@@ -84,7 +84,10 @@ as it is.
 
 It also produces the SDK's TypeScript declarations, its classes, methods and
 models as types. These are what agent code is type-checked against before it
-runs, and what `search` shows the agent.
+runs, and what `search` shows the agent. The TypeScript compiler that does
+this, and the later analysis and type checks, is TypeScript 7's native
+compiler, which OAG-MCP starts as a separate process on first use
+([ADR 10](decisions/0010-typescript-7-native-compiler.md)).
 
 Both are written to the workspace. Nothing in it is secret, since
 credentials are not involved yet, and nothing in it outlives the process:
@@ -300,8 +303,8 @@ are never logged.
 ### 14. Shut down cleanly
 
 OAG-MCP stops on `SIGINT` or `SIGTERM`, or, over stdio, when the client closes
-stdin. It stops the transport, flushes its logs, and removes the workspace
-with everything prepared in it.
+stdin. It stops the transport and the TypeScript compiler process, flushes
+its logs, and removes the workspace with everything prepared in it.
 
 A stop request during start-up cancels preparation at the next stage and
 removes the workspace too. A second request exits at once.
