@@ -41,12 +41,7 @@ import {
   packageRoot,
 } from "../util/version.js";
 import { SdkAnalyzer, scanImplementation } from "./analyze.js";
-import {
-  bundleSdk,
-  copyDeclarations,
-  copyTsLibs,
-  emitDeclarations,
-} from "./bundle.js";
+import { bundleSdk, copyDeclarations, emitDeclarations } from "./bundle.js";
 import { type SdkInspection, inspectSdk } from "./compat.js";
 import { buildRecords, hintsForOperation } from "./method-records.js";
 import {
@@ -235,7 +230,7 @@ function _compatibility(
 }
 
 /**
- * Stage 3: declarations, execution bundle, TypeScript libs and the runner.
+ * Stage 3: declarations, execution bundle and the runner.
  *
  * @private
  */
@@ -269,7 +264,6 @@ async function _sdk(
     bytes: bundle.bytes,
     exports: bundle.exports.length,
   });
-  copyTsLibs(path.join(ws.dir, WORKSPACE_PATHS.tsLib));
   fs.mkdirSync(path.dirname(path.join(ws.dir, WORKSPACE_PATHS.runner)), {
     recursive: true,
   });
@@ -301,9 +295,14 @@ function _index(
   const impl = scanImplementation(insp.apiFiles);
   const analyzer = new SdkAnalyzer(path.join(typesDir, "index.d.ts"));
   const byKey = new Map(spec.operations.map((o) => [o.key, o]));
-  const methods = analyzer.analyze(impl, (m, p) =>
-    hintsForOperation(byKey.get(`${m} ${p}`)),
-  );
+  let methods;
+  try {
+    methods = analyzer.analyze(impl, (m, p) =>
+      hintsForOperation(byKey.get(`${m} ${p}`)),
+    );
+  } finally {
+    analyzer.dispose();
+  }
   const { records, bindings, unmapped } = buildRecords(spec, methods);
   const warnings = unmapped.map(
     (u) =>
@@ -365,7 +364,9 @@ export async function prepareSdk(opts: PrepareOptions): Promise<PreparedSdk> {
           : undefined,
       },
       tools: {
-        typescript: dependencyVersion("typescript"),
+        // The compiler OAG-MCP runs is TypeScript 7, installed as
+        // `typescript7`; `typescript` is TypeScript 6, for dev tools only.
+        typescript: dependencyVersion("typescript7"),
         esbuild: dependencyVersion("esbuild"),
       },
       inputs: {

@@ -11,8 +11,23 @@
  *
  * @module executor/code-policy
  */
-import ts from "typescript";
+import { SyntaxKind, ScriptTarget, type Node } from "typescript7/ast";
+import {
+  isCallExpression,
+  isExportDeclaration,
+  isIdentifier,
+  isImportDeclaration,
+  isImportEqualsDeclaration,
+  isMetaProperty,
+} from "typescript7/ast/is";
+import {
+  DiagnosticCategory,
+  ModuleKind,
+  flattenDiagnosticMessage,
+  type Diagnostic as TsDiagnostic,
+} from "typescript7/sync";
 
+import { compiler } from "../util/compiler.js";
 import type { Diagnostic, ExecutionError } from "./types.js";
 
 /** Number of wrapper lines that precede agent code. */
@@ -49,50 +64,43 @@ export function wrapForTypecheck(code: string): string {
  * @param {Object} d - diagnostic
  * @return {Object|undefined} mapped diagnostic
  */
-export function mapDiagnostic(d: ts.Diagnostic): Diagnostic | undefined {
-  if (!d.file || d.start === undefined) {
-    return {
-      line: 0,
-      column: 0,
-      code: d.code,
-      message: ts.flattenDiagnosticMessageText(d.messageText, "\n"),
-    };
+export function mapDiagnostic(d: TsDiagnostic): Diagnostic {
+  const message = flattenDiagnosticMessage(d, "\n");
+  const pos = d.startPosition;
+  if (!d.fileName || !pos) {
+    return { line: 0, column: 0, code: d.code, message };
   }
-  const pos = d.file.getLineAndCharacterOfPosition(d.start);
-  const line = pos.line + 1 - WRAPPER_HEADER_LINES;
   return {
-    line: Math.max(line, 1),
+    line: Math.max(pos.line + 1 - WRAPPER_HEADER_LINES, 1),
     column: pos.character + 1,
     code: d.code,
-    message: ts.flattenDiagnosticMessageText(d.messageText, "\n"),
+    message,
   };
 }
 
 /** Module-loading constructs agent code may not use, and how to name them. */
-const MODULE_LOADERS: ReadonlyArray<[(n: ts.Node) => boolean, string]> = [
+const MODULE_LOADERS: ReadonlyArray<[(n: Node) => boolean, string]> = [
   [
     (n) =>
-      ts.isCallExpression(n) &&
-      n.expression.kind === ts.SyntaxKind.ImportKeyword,
+      isCallExpression(n) && n.expression.kind === SyntaxKind.ImportKeyword,
     "dynamic import()",
   ],
   [
-    (n) =>
-      ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword,
+    (n) => isMetaProperty(n) && n.keywordToken === SyntaxKind.ImportKeyword,
     "import.meta",
   ],
   [
     (n) =>
-      ts.isCallExpression(n) &&
-      ts.isIdentifier(n.expression) &&
+      isCallExpression(n) &&
+      isIdentifier(n.expression) &&
       n.expression.text === "require",
     "require()",
   ],
   [
     (n) =>
-      ts.isImportDeclaration(n) ||
-      ts.isImportEqualsDeclaration(n) ||
-      (ts.isExportDeclaration(n) && Boolean(n.moduleSpecifier)),
+      isImportDeclaration(n) ||
+      isImportEqualsDeclaration(n) ||
+      (isExportDeclaration(n) && Boolean(n.moduleSpecifier)),
     "module import",
   ],
 ];
@@ -108,27 +116,30 @@ export function findViolations(
   code: string,
   language: "typescript" | "javascript",
 ): string[] {
-  const sf = ts.createSourceFile(
-    language === "typescript" ? "agent.ts" : "agent.js",
+  const retained = compiler().createSourceFile(
+    language === "typescript" ? "/agent.ts" : "/agent.js",
     wrapForExecution(code),
-    ts.ScriptTarget.ES2022,
-    true,
-    language === "typescript" ? ts.ScriptKind.TS : ts.ScriptKind.JS,
   );
-  const out: string[] = [];
-  const visit = (n: ts.Node) => {
-    const loader = MODULE_LOADERS.find(([matches]) => matches(n));
-    if (loader) {
-      const line =
-        sf.getLineAndCharacterOfPosition(n.getStart(sf)).line +
-        1 -
-        WRAPPER_HEADER_LINES;
-      out.push(`${loader[1]} at line ${line}`);
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  return out;
+  try {
+    const sf = retained.sourceFile;
+    const out: string[] = [];
+    const visit = (n: Node): undefined => {
+      const loader = MODULE_LOADERS.find(([matches]) => matches(n));
+      if (loader) {
+        const line =
+          sf.getLineAndCharacterOfPosition(n.getStart(sf)).line +
+          1 -
+          WRAPPER_HEADER_LINES;
+        out.push(`${loader[1]} at line ${line}`);
+      }
+      n.forEachChild(visit);
+      return undefined;
+    };
+    visit(sf);
+    return out;
+  } finally {
+    retained.dispose();
+  }
 }
 
 /**
@@ -154,21 +165,20 @@ export function prepareCode(
       },
     };
   }
-  const result = ts.transpileModule(wrapForExecution(code), {
-    fileName: language === "typescript" ? "agent.ts" : "agent.js",
+  const result = compiler().transpileModule(wrapForExecution(code), {
+    fileName: language === "typescript" ? "/agent.ts" : "/agent.js",
     reportDiagnostics: true,
     compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
+      target: ScriptTarget.ES2022,
+      module: ModuleKind.ESNext,
       allowJs: true,
       sourceMap: false,
       removeComments: false,
     },
   });
   const syntax = (result.diagnostics ?? [])
-    .filter((d) => d.category === ts.DiagnosticCategory.Error)
-    .map(mapDiagnostic)
-    .filter((d): d is Diagnostic => Boolean(d));
+    .filter((d) => d.category === DiagnosticCategory.Error)
+    .map(mapDiagnostic);
   if (syntax.length > 0) {
     return {
       ok: false,

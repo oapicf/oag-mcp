@@ -8,21 +8,29 @@
  * @module prepare/bundle
  */
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 
 import * as esbuild from "esbuild";
-import ts from "typescript";
+import { ScriptTarget } from "typescript7/ast";
+import {
+  DiagnosticCategory,
+  ModuleKind,
+  ModuleResolutionKind,
+  flattenDiagnosticMessage,
+} from "typescript7/sync";
+import type { RawCompilerOptions } from "typescript7/proto";
 
 import { OagMcpError } from "../errors.js";
+import { compiler } from "../util/compiler.js";
 import { listFiles } from "../util/hash.js";
-
-const require = createRequire(import.meta.url);
 
 /** Exports the runner requires from every SDK bundle. */
 export const REQUIRED_RUNTIME_EXPORTS = ["Configuration", "BaseAPI"];
 
-/** TypeScript libs made available to agent code. */
+/**
+ * TypeScript libs made available to agent code. The compiler reads them from
+ * its own installation.
+ */
 export const AGENT_TS_LIBS = [
   "lib.es2022.d.ts",
   "lib.dom.d.ts",
@@ -31,11 +39,11 @@ export const AGENT_TS_LIBS = [
 ];
 
 /** Compiler options used for SDK declarations and agent type checks. */
-export function sdkCompilerOptions(): ts.CompilerOptions {
+export function sdkCompilerOptions(): RawCompilerOptions {
   return {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    target: ScriptTarget.ES2022,
+    module: ModuleKind.ESNext,
+    moduleResolution: ModuleResolutionKind.Bundler,
     lib: AGENT_TS_LIBS,
     types: [],
     strict: false,
@@ -160,20 +168,33 @@ export async function bundleSdk(opts: {
  * @return {Array} non-fatal diagnostics
  */
 export function emitDeclarations(entry: string, outDir: string): string[] {
-  const options: ts.CompilerOptions = {
+  const options = {
     ...sdkCompilerOptions(),
     declaration: true,
     emitDeclarationOnly: true,
     rootDir: path.dirname(entry),
     outDir,
   };
-  const program = ts.createProgram([entry], options);
-  const emit = program.emit();
-  const diags = [...ts.getPreEmitDiagnostics(program), ...emit.diagnostics];
+  const program = compiler().createProgram([entry], options);
+  let diags;
+  let emitSkipped;
+  try {
+    const emit = program.emit();
+    emitSkipped = emit.emitSkipped;
+    diags = [
+      ...program.getProgramDiagnostics(),
+      ...program.getSyntacticDiagnostics(),
+      ...program.getGlobalDiagnostics(),
+      ...program.getSemanticDiagnostics(),
+      ...(emit.diagnostics ?? []),
+    ];
+  } finally {
+    program.dispose();
+  }
   const messages = diags
-    .filter((d) => d.category === ts.DiagnosticCategory.Error)
-    .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
-  if (emit.emitSkipped || !fs.existsSync(path.join(outDir, "index.d.ts"))) {
+    .filter((d) => d.category === DiagnosticCategory.Error)
+    .map((d) => flattenDiagnosticMessage(d, "\n"));
+  if (emitSkipped || !fs.existsSync(path.join(outDir, "index.d.ts"))) {
     throw new OagMcpError(
       "SDK_DECLARATIONS_FAILED",
       `Emitting SDK declarations failed: ${messages.slice(0, 5).join("; ")}`,
@@ -196,34 +217,4 @@ export function copyDeclarations(typesDir: string, outDir: string): void {
       fs.copyFileSync(path.join(typesDir, rel), dest);
     }
   }
-}
-
-/**
- * Copy the transitive closure of TypeScript lib files needed for agent
- * type checks, so type checking works without the TypeScript package's lib
- * directory at runtime.
- *
- * @param {String} outDir - destination directory
- * @return {Array} copied file names
- */
-export function copyTsLibs(outDir: string): string[] {
-  const libDir = path.dirname(require.resolve("typescript/lib/lib.d.ts"));
-  const seen = new Set<string>();
-  const queue = [...AGENT_TS_LIBS];
-  while (queue.length > 0) {
-    const name = queue.shift()!;
-    if (seen.has(name)) {
-      continue;
-    }
-    seen.add(name);
-    const text = fs.readFileSync(path.join(libDir, name), "utf8");
-    for (const m of text.matchAll(/\/\/\/\s*<reference\s+lib="([^"]+)"/g)) {
-      queue.push(`lib.${m[1].toLowerCase()}.d.ts`);
-    }
-  }
-  fs.mkdirSync(outDir, { recursive: true });
-  for (const name of seen) {
-    fs.copyFileSync(path.join(libDir, name), path.join(outDir, name));
-  }
-  return [...seen].sort();
 }

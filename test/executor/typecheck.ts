@@ -5,7 +5,7 @@ import path from "node:path";
 import referee from "@sinonjs/referee";
 
 import { AgentTypeChecker } from "../../lib/executor/typecheck.js";
-import { copyTsLibs } from "../../lib/prepare/bundle.js";
+import { compiler } from "../../lib/util/compiler.js";
 import { tmpDir } from "../helpers/paths.js";
 
 const { assert } = referee;
@@ -19,8 +19,8 @@ declare global {
 }
 `;
 
-/** An sdk/ directory with a binding, a typed package and the TS libs. */
-function sdkDir(): { dir: string; libDir: string } {
+/** An sdk/ directory with a binding and a typed package. */
+function sdkDir(): string {
   const dir = tmpDir();
   fs.writeFileSync(path.join(dir, "sdk-binding.d.ts"), BINDING);
   const pkg = path.join(dir, "node_modules", "petlib");
@@ -33,9 +33,7 @@ function sdkDir(): { dir: string; libDir: string } {
     path.join(pkg, "index.d.ts"),
     "export interface Pet { name: string; vaccinated: boolean }\n",
   );
-  const libDir = path.join(dir, "ts-lib");
-  copyTsLibs(libDir);
-  return { dir, libDir };
+  return dir;
 }
 
 describe("typecheck - AgentTypeChecker", function () {
@@ -43,8 +41,7 @@ describe("typecheck - AgentTypeChecker", function () {
   let checker: AgentTypeChecker;
 
   before(function () {
-    const { dir, libDir } = sdkDir();
-    checker = new AgentTypeChecker(dir, libDir);
+    checker = new AgentTypeChecker(sdkDir());
     checker.warmUp();
   });
 
@@ -69,6 +66,33 @@ describe("typecheck - AgentTypeChecker", function () {
 
   it("should report syntax errors and check each version of the code afresh", function () {
     assert.greater(checker.check("return (;").length, 0);
+    assert.equals(checker.check("return 1;"), []);
+  });
+
+  it("should know the ES2022 and DOM libs from the compiler's own installation", function () {
+    assert.equals(
+      checker.check(
+        'const u = new URL("https://a.example/x");\nconst h = new Headers({ a: "1" });\nreturn [u.hostname, h.get("a"), [1, 2].at(-1), Object.hasOwn({}, "a")];',
+      ),
+      [],
+    );
+    assert.equals(
+      checker.check("return [1].findLastIndex(() => true);")[0]?.code,
+      2550,
+    );
+  });
+
+  it("should start a new compiler when a check fails", function () {
+    const api = compiler();
+    Object.defineProperty(api, "runWithTemporaryFileUpdate", {
+      value: () => {
+        throw new Error("compiler exited");
+      },
+    });
+    assert.exception(() => checker.check("return 1;"), {
+      message: "compiler exited",
+    });
+    assert(compiler() !== api);
     assert.equals(checker.check("return 1;"), []);
   });
 

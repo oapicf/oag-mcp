@@ -26,7 +26,6 @@ import type {
 import type { Logs } from "../logging/logger.js";
 import { boundValue, secrets } from "../util/redact.js";
 import type { PreparedSdk } from "../prepare/prepare.js";
-import { WORKSPACE_PATHS } from "../prepare/workspace.js";
 import { type MethodSearchIndex, authLine } from "../search/search-index.js";
 import type {
   MethodRecord,
@@ -364,10 +363,7 @@ export class OagMcpService {
       opts.executor ??
       (await _verifiedDenoExecutor(dir, info, broker, config, logs));
     const checker = config.execution.typecheck
-      ? new AgentTypeChecker(
-          path.join(dir, "sdk"),
-          path.join(dir, WORKSPACE_PATHS.tsLib),
-        )
+      ? new AgentTypeChecker(path.join(dir, "sdk"))
       : undefined;
     return new OagMcpService(dir, config, logs, {
       info,

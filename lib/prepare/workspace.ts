@@ -26,7 +26,6 @@ export const WORKSPACE_PATHS = {
   bundle: "sdk/sdk.bundle.js",
   types: "sdk/types",
   binding: "sdk/sdk-binding.d.ts",
-  tsLib: "sdk/ts-lib",
   runner: "executor/runner.js",
   /** Extracted SDK archives. */
   input: "input",

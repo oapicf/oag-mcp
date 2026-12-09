@@ -15,6 +15,7 @@ changed gets a new record, and the old one is marked as superseded.
 | [7. Logging in OpenTelemetry and OCSF](0007-logging-in-opentelemetry-and-ocsf.md) | Open standards for operational and audit records. |
 | [8. Stateless Streamable HTTP](0008-stateless-streamable-http.md) | No MCP sessions; every request stands alone. |
 | [9. TypeScript and the Olympia build](0009-typescript-and-olympia-build.md) | TypeScript on Olympia, and what changed from the template. |
+| [10. The TypeScript 7 native compiler](0010-typescript-7-native-compiler.md) | The native compiler, as one separate process, for analysis and type checks. |
 
 To add a record, copy the shape of an existing one, `Status`, `Context`,
 `Decision` and `Consequences`, and number it after the last.

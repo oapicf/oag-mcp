@@ -571,3 +571,39 @@ describe("method-records - buildRecords", function () {
     assert.equals(bindings.length, records.length);
   });
 });
+
+describe("analyze - union order", function () {
+  it("should keep literal unions in the order the SDK declares them", function () {
+    // TypeScript 7 orders union members by its own rules, not as written.
+    const dir = tmpDir();
+    fs.writeFileSync(
+      path.join(dir, "index.d.ts"),
+      `export declare class BaseAPI {}
+export type Level = "low" | "medium" | "high";
+export type Priority = 3 | 1 | 2;
+export interface LevelRequest { level: Level; priority: Priority; }
+export declare class LevelsApi extends BaseAPI {
+  getLevel(requestParameters: LevelRequest): Promise<Level>;
+}
+`,
+    );
+    const analyzer = new SdkAnalyzer(path.join(dir, "index.d.ts"));
+    try {
+      const [m] = analyzer.analyze(
+        new Map([["LevelsApi", new Map([["getLevel", binding("/l")]])]]),
+        () => ({}),
+      );
+      const decl = new Map(
+        m.referencedTypes.map((t) => [t.name, t.declaration]),
+      );
+      assert.equals(
+        decl.get("Level"),
+        'type Level = "low" | "medium" | "high";',
+      );
+      assert.equals(decl.get("Priority"), "type Priority = 3 | 1 | 2;");
+      assert.match(m.example, /\{ level: "low", priority: 3 \}/);
+    } finally {
+      analyzer.dispose();
+    }
+  });
+});
